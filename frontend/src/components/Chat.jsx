@@ -45,12 +45,29 @@ function parseCitations(text) {
   return { citations, cleanText };
 }
 
+// ── Mood Emoji ─────────────────────────────────────────────────────────────────
+// Picks a friendly emoji from the start of the answer (yes / no / not found).
+function getMood(text) {
+  if (!text) return null;
+  const t = text.trim();
+  if (/^yes\b/i.test(t)) return "✅";
+  if (/^no[,.!]/i.test(t)) return "🚫";
+  if (
+    /(not (found|mentioned|stated|specified|covered)|no (specific )?(information|mention|provision)|couldn'?t find|cannot find|unable to find)/i.test(
+      t.slice(0, 300)
+    )
+  ) return "🔍";
+  return null;
+}
+
 // ── Content Formatter ──────────────────────────────────────────────────────────
 function formatContent(text) {
   if (!text) return null;
 
   const { cleanText } = parseCitations(text);
   const lines = cleanText.split("\n");
+  const mood = getMood(cleanText);
+  let moodUsed = false;
   const elements = [];
   let listBuffer  = [];
   let numBuffer   = [];
@@ -90,6 +107,10 @@ function formatContent(text) {
     const trimmed = line.trim();
     if (!trimmed) { flushList(); flushNumList(); return; }
 
+    // Only the very first line of the answer gets the mood emoji
+    if (elements.length === 0 && listBuffer.length === 0 && numBuffer.length === 0 &&
+        (/^\d+\.\s+/.test(trimmed) || /^[-•*]\s+/.test(trimmed))) moodUsed = true;
+
     // Numbered list: "1. item" — render as plain bullet (no numbering)
     const numMatch = trimmed.match(/^(\d+)\.\s+(.+)/);
     if (numMatch) { flushNumList(); listBuffer.push(numMatch[2]); return; }
@@ -115,8 +136,11 @@ function formatContent(text) {
 
     // Regular paragraph
     flushList(); flushNumList();
+    const withMood = mood && !moodUsed;
+    moodUsed = true;
     elements.push(
       <p key={key++} className="response-paragraph">
+        {withMood && <span className="response-mood">{mood}</span>}
         {inlineFormat(trimmed)}
       </p>
     );
@@ -241,7 +265,7 @@ const Chat = forwardRef(({ sidebarInput, setSidebarInput, setChatHistory, setAct
     setMessages(prev => [...prev, userMsg, botMsg]);
     setHasMessages(true);
     setLoading(true);
-    setStatusText("KALAW is reading the Faculty Manual…");
+    setStatusText("📖 KALAW is reading the Faculty Manual…");
     loadingRef.current = true;
     setInput("");
     inputRef.current = "";
@@ -283,7 +307,7 @@ try {
     throw new Error("The server returned no response stream.");
   }
 
-  setStatusText("KALAW is preparing the answer…");
+  setStatusText("✍️ KALAW is preparing the answer…");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
 
@@ -309,7 +333,7 @@ try {
 
     if (tokens.length) {
       accumulated += tokens.join("");
-      setStatusText("KALAW is responding…");
+      setStatusText("💬 KALAW is responding…");
 
       updateBotMessage(
         chatId,
@@ -340,9 +364,9 @@ try {
     return;
   }
 
-  setStatusText("KALAW could not complete the request.");
+  setStatusText("😕 KALAW could not complete the request.");
   const errMsg =
-    "❌ Could not connect to KALAW. Please check if the server is running.";
+    "😕 Oops! I couldn't connect to the server. Please check your connection and try again.";
 
   setMessages(prev => {
     const updated = [...prev];
@@ -355,6 +379,7 @@ try {
       updated[lastBot] = {
         ...updated[lastBot],
         content: errMsg,
+        isError: true,
       };
     }
 
@@ -443,30 +468,28 @@ try {
                 {msg.sender === "bot" ? (
                   <div className="bot-row">
                     <span className="bot-avatar">
-                      <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-                        <path d="M12 12c2.7 0 4.9-2.2 4.9-4.9S14.7 2.2 12 2.2 7.1 4.4 7.1 7.1 9.3 12 12 12Zm0 2.4c-3.27 0-9.8 1.64-9.8 4.9v2.5h19.6v-2.5c0-3.26-6.53-4.9-9.8-4.9Z"/>
-                      </svg>
+                      <img src={Kalaw} alt="KALAW" />
                     </span>
                     <div className="bot-message">
 
                       {/* ── Dynamic citation bar (reads live from content) ── */}
-                      <CitationBar content={msg.content} />
+                      {!msg.isError && <CitationBar content={msg.content} />}
 
                       {/* ── Intro label ── */}
-                      {msg.intro && (
+                      {msg.intro && !msg.isError && (
                         <p className="bot-intro-text">{msg.intro}</p>
                       )}
 
                       {/* ── Formatted answer body ── */}
                       {msg.content ? (
-                        <div className="response-body">
+                        <div className={`response-body ${msg.isError ? "response-error" : ""}`}>
                           {formatContent(msg.content)}
                         </div>
                       ) : (
                         /* Show typing indicator while content is empty */
                         !loading && (
                           <p className="response-paragraph empty-response">
-                            No response received.
+                            🤔 Hmm, I didn't get a response. Please try asking again.
                           </p>
                         )
                       )}
@@ -489,7 +512,7 @@ try {
                   <div className="dot-pulse">
                     <span /><span /><span />
                   </div>
-                  <span>{statusText || "KALAW is reading the Faculty Manual…"}</span>
+                  <span>{statusText || "📖 KALAW is reading the Faculty Manual…"}</span>
                 </div>
               </div>
             )}

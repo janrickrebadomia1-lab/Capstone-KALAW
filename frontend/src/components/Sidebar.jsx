@@ -2,9 +2,9 @@ import React, { useState, useEffect, useRef } from "react";
 import "../styles/Layout.css";
 
 const COMMON_QUESTIONS = [
-  "What are the criteria for faculty promotion?",
-  "What is the regular teaching load for permanent faculty?",
-  "What are the procedures for filing a grievance?",
+  { icon: "🎓", text: "How can I qualify for a faculty promotion?" },
+  { icon: "📚", text: "How many hours am I expected to teach each week?" },
+  { icon: "📝", text: "How do I file a grievance?" },
 ];
 
 const Sidebar = ({
@@ -49,26 +49,37 @@ const Sidebar = ({
   return (
     <>
       <div className={`sidebar ${isOpen ? "open" : ""}`}>
-        <button className="new-chat-btn" onClick={onNewChat}>+ New Chat</button>
+        <button className="new-chat-btn" onClick={onNewChat}>✨ Start a new chat</button>
 
         {/* Common Questions */}
         <div className="sidebar-container">
           <div className="sidebar-examples">
-            <h4>Common Questions</h4>
+            <h4>Not sure where to start?</h4>
             {COMMON_QUESTIONS.map((q, i) => (
-              <p key={i} onClick={() => handleSendQuestion(q)} title={q}>
-                {q}
-              </p>
+              <button
+                key={i}
+                className="sidebar-q"
+                onClick={() => handleSendQuestion(q.text)}
+                title={q.text}
+              >
+                <span className="sidebar-q-icon">{q.icon}</span>
+                <span className="sidebar-q-text">{q.text}</span>
+              </button>
             ))}
           </div>
         </div>
 
+        <div className="sidebar-divider" />
+
         {/* Recent Chats */}
         <div className="recent-container">
           <div className="recent-chats">
-            <h4>Recent Chats</h4>
+            <h4>Pick up where you left off</h4>
             {chatHistory.length === 0 ? (
-              <p className="sidebar-empty">No recent chats yet.</p>
+              <div className="sidebar-empty">
+                <span className="sidebar-empty-icon">🌱</span>
+                <p>Nothing here yet. Ask me anything and your chats will show up here.</p>
+              </div>
             ) : (
               <div ref={menuRef}>
                 {chatHistory.map((chat) => (
@@ -108,7 +119,10 @@ const Sidebar = ({
         </div>
 
         <div className="sidebar-footer">
-          <small>Ask about CPSU faculty policies, workloads, and career advancement.</small>
+          <small>
+            Hi, I'm Kalaw! Ask me about faculty policies, workloads, and career
+            growth. I'm happy to help.
+          </small>
         </div>
       </div>
 
@@ -117,12 +131,12 @@ const Sidebar = ({
         <div className="alert-overlay">
           <div className="alert-box">
             <p>
-              Are you sure you want to delete{" "}
-              <strong>"{alertState.chatTitle}"</strong>?
+              Remove <strong>"{alertState.chatTitle}"</strong> from your chats?
+              This can't be undone.
             </p>
             <div className="alert-buttons">
               <button className="alert-btn cancel" onClick={cancelDelete}>
-                Cancel
+                Keep it
               </button>
               <button className="alert-btn confirm" onClick={confirmDelete}>
                 Delete
