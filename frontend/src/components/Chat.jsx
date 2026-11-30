@@ -49,7 +49,7 @@ function parseCitations(text) {
 // Picks a friendly emoji from the start of the answer (yes / no / not found).
 function getMood(text) {
   if (!text) return null;
-  const t = text.trim();
+  const t = text.trim(); if (/^\p{Extended_Pictographic}/u.test(t)) return null; // backend already added an emoji
   if (/^yes\b/i.test(t)) return "✅";
   if (/^no[,.!]/i.test(t)) return "🚫";
   if (

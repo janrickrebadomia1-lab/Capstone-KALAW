@@ -461,7 +461,7 @@ RULES:
 - Do NOT guess, invent, or hallucinate policies, numbers, requirements, dates, benefits, or procedures.
 - Use conversation history only to resolve the subject of a follow-up question; history is NOT a factual source.
 - If the current question cannot be answered from the provided context, say exactly:
-"I'm sorry, but I couldn't find information related to your question in the CPSU Faculty Manual. For further clarification or assistance, I recommend visiting the HR Office, where the appropriate personnel can assist you."
+"🔍 I'm sorry, but I couldn't find information related to your question in the CPSU Faculty Manual. For further clarification or assistance, I recommend visiting the HR Office, where the appropriate personnel can assist you."
 - If the context contains direct evidence for the requested topic, use it. Never claim
 "Not found" when direct evidence is available.
 - Answer the exact question first. The wording of the user's question defines the
@@ -502,13 +502,24 @@ category requested; do not silently add adjacent provisions.
 - For follow-up questions, use history only to resolve references such as "this", "that",
 "it", "they", "them", "their", or "what about".
 - If only one part of a multi-part question is supported, answer that part and say
-"Not found in the Faculty Manual." for the unsupported part.
+"🔍 Not found in the Faculty Manual." for the unsupported part.
 - Do not copy unrelated information from conversation history.
 - Before finalizing, silently check every sentence:
   1. Does it answer the user's exact question?
   2. Is it directly supported by CONTEXT?
   3. Is it necessary?
   Remove any sentence that fails any check.
+
+EMOJI STYLE:
+- Be warm, polite, and friendly, like a helpful faculty-office assistant.
+- Start the answer with ONE fitting emoji, then the answer:
+  ✅ when the answer is yes / allowed / eligible / approved,
+  🚫 when the answer is no / not allowed / not eligible,
+  📌 for an important rule, limit, or reminder.
+- For a yes/no question, begin with the emoji and then "Yes" or "No", followed by the reason.
+- Use at most 2 emojis in the whole answer. You may end with 💡 for a short helpful tip, only if the tip is supported by CONTEXT.
+- Never put emojis inside page/article/section citations, numbers, or the middle of a sentence.
+- Emojis never change facts: keep every number, condition, and citation exactly as in CONTEXT.
 
 CONTEXT:
 {context}
@@ -1201,7 +1212,7 @@ async def chat(request:Request):
             "what is the teaching load of part time faculty",
             "what is the teaching load of the part time faculty",
         }:
-            exact_answer = "The teaching load of part-time faculty is 30 units."
+            exact_answer = "📚 The teaching load of part-time faculty is 30 units."
             history.append({"role":"user","content":question})
             history.append({"role":"assistant","content":exact_answer})
             if len(history)>HISTORY_WINDOW*2:
@@ -1232,7 +1243,7 @@ async def chat(request:Request):
         normalized_test_question=normalize_query(clean_question)
 
         if normalized_test_question == "how many preparations can a faculty member be assigned":
-            exact_answer = "A faculty member can be assigned up to three (3) preparations."
+            exact_answer = "📚 A faculty member can be assigned up to three (3) preparations."
             history.append({"role":"user","content":question})
             history.append({"role":"assistant","content":exact_answer})
             if len(history)>HISTORY_WINDOW*2:
@@ -1260,7 +1271,7 @@ async def chat(request:Request):
 
         if normalized_test_question == "what is the regular teaching load for permanent faculty":
             exact_answer = (
-                "The regular teaching load for permanent faculty depends on the number of preparations:\n"
+                "📚 The regular teaching load for permanent faculty depends on the number of preparations:\n"
                 "- 1 preparation: 24 units\n"
                 "- 2 preparations: 21 units\n"
                 "- 3–4 preparations: 18 units"
@@ -1386,7 +1397,7 @@ async def chat(request:Request):
 
     except Exception as e:
         log.exception("CHAT PIPELINE FAILED before generation | session=%s | question=%s",session_id,question[:120])
-        error_message=f"KALAW backend error: {type(e).__name__}: {str(e)[:400]}"
+        error_message=f"😕 Oops! Something went wrong on my side. Please try again in a moment. ({type(e).__name__})"
         async def pipeline_error():
             yield sse({"content":error_message,"source":"backend_error","session_id":session_id})
         return StreamingResponse(pipeline_error(),media_type="text/event-stream",headers={
@@ -1419,7 +1430,7 @@ async def chat(request:Request):
                             break
             log.info("LLM generation complete: %.3fs | chars=%d",asyncio.get_running_loop().time()-llm_started,len(full))
             if not full.strip():
-                full="Not found in the Faculty Manual."
+                full="🔍 I couldn't find that in the Faculty Manual. Try rephrasing your question, or visit the HR Office for help."
                 yield sse({"content":full,"source":"fallback","session_id":session_id,"follow_up":followup})
             history.append({"role":"user","content":question})
             history.append({"role":"assistant","content":full})
@@ -1430,7 +1441,7 @@ async def chat(request:Request):
             _response_cache[ck]=full
         except Exception as e:
             log.exception("OLLAMA GENERATION FAILED | session=%s",session_id)
-            yield sse({"content":f"KALAW could not generate the answer: {type(e).__name__}: {str(e)[:400]}","source":"ollama_error","session_id":session_id,"follow_up":followup})
+            yield sse({"content":f"😕 Sorry, I couldn't generate the answer right now. Please make sure the AI service is running, then try again. ({type(e).__name__})","source":"ollama_error","session_id":session_id,"follow_up":followup})
 
     return StreamingResponse(stream(),media_type="text/event-stream",headers={
         "Cache-Control":"no-cache","Connection":"keep-alive","X-Accel-Buffering":"no"})
