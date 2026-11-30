@@ -120,8 +120,7 @@ const Sidebar = ({
 
         <div className="sidebar-footer">
           <small>
-            Hi, I'm Kalaw! Ask me about faculty policies, workloads, and career
-            growth. I'm happy to help.
+            Hi, I'm Kalaw! Ask me about faculty policies, workloads. I'm happy to help.
           </small>
         </div>
       </div>
