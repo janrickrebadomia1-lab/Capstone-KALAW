@@ -318,8 +318,10 @@
 
 .response-mood {
   display: inline-block;
-  margin-right: 0.4rem;
-  font-size: 1.05em;
+  margin-right: 0.45rem;
+  font-size: 1.1em;
+  line-height: 1;
+  vertical-align: -0.08em;   /* sit on the text baseline, not above it */
 }
 
 .response-error .response-paragraph {

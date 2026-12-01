@@ -60,13 +60,54 @@ function getMood(text) {
   return null;
 }
 
+// ── Topic Emoji ────────────────────────────────────────────────────────────────
+// Matches the emoji to what the answer is about (same set the backend prompt uses,
+// so a topic never gets two different emojis). The topic with the most keyword
+// hits in the first part of the answer wins.
+const TOPIC_EMOJIS = [
+  { emoji: "🎯", re: /\b(mission|vision|core values|philosophy|goals?)\b/gi },
+  { emoji: "🗓️", re: /\b(leave|vacation|sick|maternity|paternity|sabbatical|absence)\b/gi },
+  { emoji: "🎓", re: /\b(promotion|promoted|reclassification|upgrading|career advancement|academic ranks?|ranks?)\b/gi },
+  { emoji: "📝", re: /\b(evaluation|evaluated|performance|ratings?|spms)\b/gi },
+  { emoji: "💰", re: /(\b(salary|salaries|compensation|honorarium|allowances?|pay rates?|payment)\b|₱)/gi },
+  { emoji: "🎁", re: /\b(benefits?|incentives?|privileges?|awards?)\b/gi },
+  { emoji: "⚖️", re: /\b(grievances?|complaints?|appeals?|disciplinary)\b/gi },
+  { emoji: "📋", re: /\b(duties|responsibilit(?:y|ies)|requirements?|qualifications?|eligibility)\b/gi },
+  { emoji: "📚", re: /\b(teaching loads?|workload|preparations?|units?|contact hours?|overload|lecture|laboratory)\b/gi },
+];
+
+function getTopicEmoji(text) {
+  const sample = (text || "").slice(0, 500);
+  let best = null;
+  let bestCount = 0;
+  for (const t of TOPIC_EMOJIS) {
+    const hits = sample.match(t.re);
+    const count = hits ? hits.length : 0;
+    if (count > bestCount) { best = t.emoji; bestCount = count; }
+  }
+  return best;
+}
+
+// Lead emoji for an answer: yes / no / not-found first, otherwise the topic.
+function getLeadEmoji(text) {
+  if (!text) return null;
+  if (/^\p{Extended_Pictographic}/u.test(text.trim())) return null; // backend already added one
+  return getMood(text) || getTopicEmoji(text);
+}
+
+// Emoji for a section header such as "REQUIREMENTS" or "Leave Benefits".
+function headerEmoji(header) {
+  if (/^\p{Extended_Pictographic}/u.test(header.trim())) return null;
+  return getTopicEmoji(header);
+}
+
 // ── Content Formatter ──────────────────────────────────────────────────────────
 function formatContent(text) {
   if (!text) return null;
 
   const { cleanText } = parseCitations(text);
   const lines = cleanText.split("\n");
-  const mood = getMood(cleanText);
+  const mood = getLeadEmoji(cleanText);
   let moodUsed = false;
   const elements = [];
   let listBuffer  = [];
@@ -128,6 +169,7 @@ function formatContent(text) {
       flushList(); flushNumList();
       elements.push(
         <p key={key++} className="response-section-header">
+          {headerEmoji(trimmed) && <span className="response-mood">{headerEmoji(trimmed)}</span>}
           {trimmed.replace(/:$/, "")}
         </p>
       );
