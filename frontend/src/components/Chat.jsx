@@ -11,38 +11,42 @@ const SUGGESTIONS = [
   { icon: "📝", title: "Evaluation Criteria",    desc: "Learn how faculty performance is evaluated",       question: "What criteria are used for faculty evaluation?" }
 ];
 
+// ── Ids ────────────────────────────────────────────────────────────────────────
+// crypto.randomUUID() only exists in secure contexts (https / localhost). Falling back
+// keeps the app from crashing when it is opened over plain http, e.g. a LAN address.
+const newId = () =>
+  globalThis.crypto?.randomUUID?.() ??
+  `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+// ── Which replies are real answers from the Manual ─────────────────────────────
+// The backend tags every SSE event with a `source`. Only these sources are answers
+// taken from the Manual. Refusals ("no-evidence", "fallback", "ungrounded-fallback"),
+// greetings and errors must not be labelled "According to the CPSU Faculty Manual".
+const MANUAL_SOURCES = new Set(["qwen3", "extractive", "json-grounded-fallback", "cache"]);
+const NOT_FOUND_RE = /couldn'?t find information related to your question/i;
+
+function isManualAnswer(msg) {
+  if (!msg || msg.isError || !msg.content) return false;
+  if (msg.source) return MANUAL_SOURCES.has(msg.source);
+  // Older saved chats have no source: fall back to the wording of the refusal.
+  return !NOT_FOUND_RE.test(msg.content.slice(0, 300));
+}
+
 // ── Citation Parser ────────────────────────────────────────────────────────────
-// Extracts structured citation tags the backend now embeds in context.
-// Matches: [Page 12 | Article IV | Section 3 | Some Heading]
+// The backend ends an answer with its citation as plain text, for example
+//   "... 24 units. (Faculty Manual, p. 21)"
+//   "... (Appendix A - Civil Service Code, p. 50)"      page ranges: "p. 19-20"
+// Pull it off the end so it can be shown as a badge instead of inside the paragraph.
+const CITE_RE = /\s*\(([^()]{3,80}),\s*pp?\.\s*(\d+(?:\s*[-–]\s*\d+)?)\)\s*$/;
+
 function parseCitations(text) {
   if (!text) return { citations: [], cleanText: text };
-
-  const citationRegex = /\[([^\]]{5,120})\]/g;
-  const citations = [];
-  let match;
-
-  while ((match = citationRegex.exec(text)) !== null) {
-    const raw = match[1];
-    // Only treat as citation if it contains "Page" or "Article" or "Section"
-    if (/page|article|section/i.test(raw)) {
-      const parts = raw.split("|").map(p => p.trim());
-      const citation = {};
-      parts.forEach(part => {
-        if (/^page\s+\d+/i.test(part))    citation.page    = part.replace(/^page\s+/i, "");
-        else if (/^article\s+/i.test(part)) citation.article = part.replace(/^article\s+/i, "");
-        else if (/^section\s+/i.test(part)) citation.section = part.replace(/^section\s+/i, "");
-        else                                citation.heading = part;
-      });
-      citations.push(citation);
-    }
-  }
-
-  // Remove citation tags from display text
-  const cleanText = text.replace(citationRegex, (full, inner) =>
-    /page|article|section/i.test(inner) ? "" : full
-  ).replace(/\n{3,}/g, "\n\n").trim();
-
-  return { citations, cleanText };
+  const m = text.match(CITE_RE);
+  if (!m) return { citations: [], cleanText: text };
+  return {
+    citations: [{ label: m[1].trim(), page: m[2].replace(/\s+/g, "") }],
+    cleanText: text.slice(0, m.index).trim(),
+  };
 }
 
 // ── Mood Emoji ─────────────────────────────────────────────────────────────────
@@ -152,9 +156,9 @@ function formatContent(text) {
     if (elements.length === 0 && listBuffer.length === 0 && numBuffer.length === 0 &&
         (/^\d+\.\s+/.test(trimmed) || /^[-•*]\s+/.test(trimmed))) moodUsed = true;
 
-    // Numbered list: "1. item" — render as plain bullet (no numbering)
+    // Numbered list: "1. item". Procedures such as the grievance steps must keep their order.
     const numMatch = trimmed.match(/^(\d+)\.\s+(.+)/);
-    if (numMatch) { flushNumList(); listBuffer.push(numMatch[2]); return; }
+    if (numMatch) { flushList(); numBuffer.push(numMatch[2]); return; }
 
     // Bullet list: "- item", "• item", "* item"
     const bulletMatch = trimmed.match(/^[-•*]\s+(.+)/);
@@ -206,50 +210,38 @@ function inlineFormat(text) {
 }
 
 // ── Citation Badge Component ───────────────────────────────────────────────────
+// Only rendered for real Manual answers (see isManualAnswer).
 function CitationBar({ content }) {
   const { citations } = parseCitations(content || "");
-
-  // Deduplicate citations by page+article
-  const unique = citations.filter(
-    (c, i, arr) =>
-      arr.findIndex(x => x.page === c.page && x.article === c.article) === i
-  );
-
-  if (!unique.length) {
-    return (
-      <div className="metadata-bar">
-        <span className="meta-tag source-tag">📖 CPSU FACULTY MANUAL</span>
-      </div>
-    );
-  }
 
   return (
     <div className="metadata-bar">
       <span className="meta-tag source-tag">📖 CPSU FACULTY MANUAL</span>
-      {unique.map((c, i) => (
-        <React.Fragment key={i}>
-          {c.page    && <span className="meta-tag page-tag">📄 Page {c.page}</span>}
-          {c.article && <span className="meta-tag article-tag">§ Article {c.article}</span>}
-          {c.section && <span className="meta-tag section-tag">¶ Sec. {c.section}</span>}
-        </React.Fragment>
+      {citations.map((c, i) => (
+        <span key={i} className="meta-tag page-tag">
+          📄 {c.label && c.label !== "Faculty Manual" ? `${c.label}, ` : ""}Page {c.page}
+        </span>
       ))}
     </div>
   );
 }
 
 // ── SSE Line Parser ────────────────────────────────────────────────────────────
-// Robust: handles partial chunks and multiple events in one read
+// Robust: handles partial chunks and multiple events in one read.
+// Returns the text pieces and the backend's `source` tag for the reply.
 function parseSSELines(raw) {
   const tokens = [];
+  let source = null;
   const lines = raw.split("\n");
   for (const line of lines) {
     if (!line.startsWith("data: ")) continue;
     try {
       const data = JSON.parse(line.slice(6).trim());
       if (data.content) tokens.push(data.content);
+      if (data.source) source = data.source;
     } catch {}
   }
-  return tokens;
+  return { tokens, source };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -265,8 +257,10 @@ const Chat = forwardRef(({ sidebarInput, setSidebarInput, setChatHistory, setAct
   const loadingRef        = useRef(false);
   const messagesEndRef    = useRef(null);
   const setChatHistoryRef = useRef(setChatHistory);
-  const sessionIdRef      = useRef(crypto.randomUUID());
+  const sessionIdRef      = useRef(null);   // backend session: keeps follow-up context
+  const activeChatIdRef   = useRef(null);   // sidebar entry the conversation belongs to
   const abortCtrlRef      = useRef(null);   // for cancelling in-flight requests
+  if (sessionIdRef.current === null) sessionIdRef.current = newId();
 
   useEffect(() => { setChatHistoryRef.current = setChatHistory; }, [setChatHistory]);
   useEffect(() => { inputRef.current = input; }, [input]);
@@ -274,22 +268,21 @@ const Chat = forwardRef(({ sidebarInput, setSidebarInput, setChatHistory, setAct
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
 
-  const updateBotMessage = (chatId, accumulated, setMsgs) => {
-    setMsgs(prev => {
-      const updated = [...prev];
-      const lastBot = updated.map(m => m.sender).lastIndexOf("bot");
-      if (lastBot !== -1) updated[lastBot] = { ...updated[lastBot], content: accumulated };
-      return updated;
-    });
+  // Update the newest bot message, both on screen and in the saved chat history.
+  const patchBotMessage = (chatId, patch) => {
+    const apply = (msgs) => {
+      const lastBot = msgs.map(m => m.sender).lastIndexOf("bot");
+      if (lastBot === -1) return msgs;
+      const out = [...msgs];
+      out[lastBot] = { ...out[lastBot], ...patch };
+      return out;
+    };
+
+    // Don't touch the screen if the person has switched to another chat meanwhile.
+    if (activeChatIdRef.current === chatId) setMessages(prev => apply(prev));
 
     setChatHistoryRef.current(prev =>
-      prev.map(c => {
-        if (c.id !== chatId) return c;
-        const msgs = [...c.messages];
-        const lastBot = msgs.map(m => m.sender).lastIndexOf("bot");
-        if (lastBot !== -1) msgs[lastBot] = { ...msgs[lastBot], content: accumulated };
-        return { ...c, messages: msgs };
-      })
+      prev.map(c => (c.id === chatId ? { ...c, messages: apply(c.messages) } : c))
     );
   };
 
@@ -302,7 +295,12 @@ const Chat = forwardRef(({ sidebarInput, setSidebarInput, setChatHistory, setAct
     abortCtrlRef.current = new AbortController();
 
     const userMsg = { sender: "user", text: question };
-    const botMsg  = { sender: "bot",  intro: "According to the CPSU Faculty Manual:", content: "" };
+    const botMsg  = { sender: "bot",  intro: "According to the CPSU Faculty Manual:", content: "", source: null };
+
+    // One sidebar entry per conversation: the first question creates it, later questions join it.
+    const isNewChat = !activeChatIdRef.current;
+    const chatId = isNewChat ? Date.now().toString() : activeChatIdRef.current;
+    activeChatIdRef.current = chatId;
 
     setMessages(prev => [...prev, userMsg, botMsg]);
     setHasMessages(true);
@@ -312,126 +310,95 @@ const Chat = forwardRef(({ sidebarInput, setSidebarInput, setChatHistory, setAct
     setInput("");
     inputRef.current = "";
     if (setSidebarInput) setSidebarInput("");
-
-    const chatId = Date.now().toString();
     if (setActiveChatId) setActiveChatId(chatId);
 
-    setChatHistoryRef.current(prev => [
-      {
-        id: chatId,
-        title: question.length > 45 ? question.slice(0, 45) + "…" : question,
-        messages: [userMsg, botMsg],
-      },
-      ...prev,
-    ]);
-
-try {
-  const response = await fetch(
-  `${API_URL}/api/chat`,
-  {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      question,
-      session_id: sessionIdRef.current,
-    }),
-    signal: abortCtrlRef.current.signal,
-  }
-);
-
-  if (!response.ok) {
-    throw new Error(`Server error: ${response.status}`);
-  }
-
-  if (!response.body) {
-    throw new Error("The server returned no response stream.");
-  }
-
-  setStatusText("✍️ KALAW is preparing the answer…");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-
-  let accumulated = "";
-  let buffer = "";
-
-  while (true) {
-    const { value, done } = await reader.read();
-
-    if (done) {
-      break;
-    }
-
-    buffer += decoder.decode(value, { stream: true });
-
-    // Process complete SSE events
-    const parts = buffer.split("\n\n");
-
-    // Keep incomplete data for the next chunk
-    buffer = parts.pop() ?? "";
-
-    const tokens = parseSSELines(parts.join("\n\n"));
-
-    if (tokens.length) {
-      accumulated += tokens.join("");
-      setStatusText("💬 KALAW is responding…");
-
-      updateBotMessage(
-        chatId,
-        accumulated,
-        setMessages
+    if (isNewChat) {
+      setChatHistoryRef.current(prev => [
+        {
+          id: chatId,
+          sessionId: sessionIdRef.current,
+          title: question.length > 45 ? question.slice(0, 45) + "…" : question,
+          messages: [userMsg, botMsg],
+        },
+        ...prev,
+      ]);
+    } else {
+      setChatHistoryRef.current(prev =>
+        prev.map(c => (c.id === chatId ? { ...c, messages: [...c.messages, userMsg, botMsg] } : c))
       );
     }
-  }
 
-  // Process remaining buffer
-  if (buffer.trim()) {
-    const tokens = parseSSELines(buffer);
+    try {
+      const response = await fetch(`${API_URL}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question, session_id: sessionIdRef.current }),
+        signal: abortCtrlRef.current.signal,
+      });
 
-    if (tokens.length) {
-      accumulated += tokens.join("");
-      setStatusText("KALAW is responding…");
+      if (!response.ok) {
+        throw new Error(`Server error: ${response.status}`);
+      }
 
-      updateBotMessage(
-        chatId,
-        accumulated,
-        setMessages
-      );
-    }
-  }
-} catch (err) {
-  if (err.name === "AbortError") {
-    setStatusText("");
-    return;
-  }
+      if (!response.body) {
+        throw new Error("The server returned no response stream.");
+      }
 
-  setStatusText("😕 KALAW could not complete the request.");
-  const errMsg =
-    "😕 Oops! I couldn't connect to the server. Please check your connection and try again.";
+      setStatusText("✍️ KALAW is preparing the answer…");
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
 
-  setMessages(prev => {
-    const updated = [...prev];
+      let accumulated = "";
+      let source = null;
+      let buffer = "";
 
-    const lastBot = updated
-      .map(m => m.sender)
-      .lastIndexOf("bot");
-
-    if (lastBot !== -1) {
-      updated[lastBot] = {
-        ...updated[lastBot],
-        content: errMsg,
-        isError: true,
+      const consume = (raw) => {
+        const parsed = parseSSELines(raw);
+        if (parsed.source) source = parsed.source;
+        if (parsed.tokens.length) {
+          accumulated += parsed.tokens.join("");
+          setStatusText("💬 KALAW is responding…");
+          patchBotMessage(chatId, { content: accumulated, source });
+        }
       };
-    }
 
-    return updated;
-  });
-} finally {
-  setLoading(false);
-  loadingRef.current = false;
-  setStatusText("");
-}
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+
+        // Process complete SSE events; keep the incomplete tail for the next read
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() ?? "";
+        consume(parts.join("\n\n"));
+      }
+
+      // Flush the decoder and process whatever is left in the buffer
+      buffer += decoder.decode();
+      if (buffer.trim()) consume(buffer);
+    } catch (err) {
+      if (err.name === "AbortError") {
+        setStatusText("");
+        return;
+      }
+
+      setStatusText("😕 KALAW could not complete the request.");
+      // A deployed build without VITE_API_URL posts to its own origin and gets a 404.
+      const missingApiUrl =
+        !API_URL &&
+        typeof window !== "undefined" &&
+        !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname);
+      const errMsg =
+        "😕 Oops! I couldn't connect to the server. Please check your connection and try again." +
+        (missingApiUrl ? " (This build has no VITE_API_URL set, so it cannot reach the backend.)" : "");
+
+      patchBotMessage(chatId, { content: errMsg, isError: true, source: "error" });
+    } finally {
+      setLoading(false);
+      loadingRef.current = false;
+      setStatusText("");
+    }
   };
 
   const doSendRef = useRef(doSend);
@@ -449,7 +416,8 @@ try {
       setStatusText("");
       setInput("");
       inputRef.current = "";
-      sessionIdRef.current = crypto.randomUUID();
+      activeChatIdRef.current = null;
+      sessionIdRef.current = newId();
       setTimeout(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
         document.querySelector(".chat-input")?.focus();
@@ -462,10 +430,13 @@ try {
     loadChat: (chatId, history) => {
       const found = history.find(c => c.id === chatId);
       if (!found) return;
+      // A reply still streaming for another chat keeps writing into that chat's history only.
       setMessages(found.messages);
       setHasMessages(true);
+      activeChatIdRef.current = chatId;
+      // Reuse the backend session this chat was started with, so follow-ups keep their context.
+      sessionIdRef.current = found.sessionId || chatId;
       if (setActiveChatId) setActiveChatId(chatId);
-      sessionIdRef.current = chatId;
       setTimeout(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, 50);
     },
   }));
@@ -514,11 +485,9 @@ try {
                     </span>
                     <div className="bot-message">
 
-                      {/* ── Dynamic citation bar (reads live from content) ── */}
-                      {!msg.isError && <CitationBar content={msg.content} />}
-
-                      {/* ── Intro label ── */}
-                      {msg.intro && !msg.isError && (
+                      {/* ── Citation bar + intro: only for answers that really come from the Manual ── */}
+                      {isManualAnswer(msg) && <CitationBar content={msg.content} />}
+                      {msg.intro && isManualAnswer(msg) && (
                         <p className="bot-intro-text">{msg.intro}</p>
                       )}
 
@@ -528,7 +497,7 @@ try {
                           {formatContent(msg.content)}
                         </div>
                       ) : (
-                        /* Show typing indicator while content is empty */
+                        /* Nothing arrived: say so once loading has finished */
                         !loading && (
                           <p className="response-paragraph empty-response">
                             🤔 Hmm, I didn't get a response. Please try asking again.
